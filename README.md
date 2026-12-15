@@ -20,7 +20,9 @@ It ignores interim updates, stops waiting after an hour, and logs timeouts.
 It uses the same session's `/generate` endpoint to extract a JSON report. This
 additional generation can incur costs. The worker validates the fields and checks
 that each cited HTTPS URL appears in the director's answer. It renders one embed
-with confidence, evidence, uncertainties, and sources. Green means explained,
+with confidence, evidence, and up to three potential catalysts when available.
+Source links and data gaps are used for validation, not shown as Discord fields.
+Green means explained,
 yellow means a possible explanation, red means unexplained after completed
 checks, and gray means incomplete research.
 
@@ -35,9 +37,8 @@ Stopping local polling does not cancel work on the server.
 
 Use a mailbox folder restricted to verified alert senders. Each eligible alert
 can incur research costs. Restrict the research agents' tools and credentials on
-the server, and set spending limits there. Treat generated summaries and links
-as unverified. The bot disables Discord mentions and links each source title
-to its original URL in the embed.
+the server, and set spending limits there. Treat generated summaries and
+potential catalysts as unverified. The bot disables Discord mentions.
 
 ## Logging
 

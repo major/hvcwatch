@@ -24,6 +24,7 @@ REPORT = {
     "catalyst": "Russell inclusion",
     "summary": "The close fits rebalancing.",
     "evidence": ["6.23M shares at the close"],
+    "potential_catalysts": ["Dec 11: Possible passive fund rebalancing."],
     "uncertainties": ["Buyer unknown"],
     "sources": [{"title": "Index additions [PGY]", "url": SOURCE}],
 }
@@ -147,8 +148,11 @@ def test_delayed_research(delayed_job, http_mock):
     fields = {item["name"]: item["value"] for item in embed["fields"]}
     assert fields["Confidence"] == "Moderate"
     assert "6.23M" in fields["Evidence"]
-    assert "Buyer unknown" in fields["Uncertainties"]
-    assert fields["Sources"] == rf"[Index additions \[PGY\]]({SOURCE})"
+    assert list(fields) == ["Confidence", "Evidence", "Potential catalysts"]
+    assert (
+        fields["Potential catalysts"] == "• Dec 11: Possible passive fund rebalancing."
+    )
+    assert SOURCE not in str(message) and "Buyer unknown" not in str(message)
     assert message["allowed_mentions"] == {"parse": []}
     assert "Authorization" not in calls[-1].headers
 
@@ -159,6 +163,7 @@ def test_delayed_research(delayed_job, http_mock):
         {"classification": "probably"},
         {"confidence": 42},
         {"summary": "x" * 1000},
+        {"potential_catalysts": ["Too many"] * 4},
         {"sources": [{"title": "Uncited", "url": SOURCE[:-1]}]},
         {"classification": "unexplained", "uncertainties": ["Price lookup failed"]},
     ],
@@ -194,17 +199,10 @@ def test_timeout_releases_capacity(override_settings, http_mock):
     assert http_mock.calls[-1].request.url == API + "/ses_MSFT/prompt"
 
 
-def test_long_source_titles_keep_complete_urls():
-    """Real index notices exceed 40 characters, but the field must fit Discord."""
-    sources = [
-        {
-            "title": "Nasdaq reconstitution closing-cross notice " + "📈" * 50,
-            "url": f"https://example.org/{n}" + "a" * 199,
-        }
-        for n in range(3)
-    ]
-    original = "\n".join(source["url"] for source in sources)
-    report = validate_report(json.dumps(REPORT | {"sources": sources}), original)
-    value = research_embed("PGY", report)["fields"][-1]["value"]
-    assert len(value.encode("utf-16-le")) // 2 <= 1024
-    assert all(source["url"] in value for source in sources)
+def test_saved_report_without_potential_catalysts():
+    """Pending delivery retries from the previous version must still render."""
+    saved = REPORT.copy()
+    del saved["potential_catalysts"]
+    report = validate_report(json.dumps(saved), SOURCE)
+    fields = research_embed("PGY", report)["fields"]
+    assert [field["name"] for field in fields] == ["Confidence", "Evidence"]

@@ -16,7 +16,7 @@ COLORS = {
 
 
 class Source(BaseModel):
-    """A short, visible citation. Never fetch a generated URL."""
+    """An internal citation. Never fetch a generated URL."""
 
     model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
     title: Point
@@ -37,6 +37,8 @@ class Report(BaseModel):
     catalyst: Point | None
     summary: str = Field(min_length=1, max_length=500)
     evidence: list[Point] = Field(max_length=3)
+    # Reports already queued for delivery predate this field.
+    potential_catalysts: list[Point] = Field(default_factory=list, max_length=3)
     uncertainties: list[Point] = Field(max_length=3)
     sources: list[Source] = Field(max_length=3)
 
@@ -68,6 +70,12 @@ EXTRACTION_PROMPT = (
     "with no catalyst (null) and no gaps (empty uncertainties). Include evidence "
     "for every classification except incomplete. If essential checks failed or "
     "evidence is missing, use incomplete and list gaps in uncertainties. "
+    "Always populate potential_catalysts with up to three plausible leads from "
+    "the report, or [] if none. Preserve dates and explain the possible link "
+    "to trading, especially ex-dividend dates, distributions, index changes "
+    "and corporate actions. Include these even when a block trade explains "
+    "the volume. Distinguish the known event from its unconfirmed effect. "
+    "Do not repeat the headline or include citations in display text. "
     f"Schema: {json.dumps(Report.model_json_schema())}"
 )
 
@@ -88,16 +96,8 @@ def _plain(text: str) -> str:
 
 
 def _points(items: list[str]) -> str:
-    """Present evidence and uncertainties in the same order as the report."""
+    """Present bullets in the same order as the report."""
     return "\n".join(f"• {_plain(item)}" for item in items) or "None reported"
-
-
-def _citation(source: Source) -> str:
-    """Fit three links in 1024 UTF-16 units, even with emoji or escaped labels."""
-    title = source.title
-    if len(title) > 55:
-        title = title[:54] + "…"
-    return f"[{_plain(title)}]({source.url})"
 
 
 def research_embed(title: str, report: Report) -> dict:
@@ -106,15 +106,18 @@ def research_embed(title: str, report: Report) -> dict:
     description = _plain(report.summary)
     if report.catalyst:
         description = f"**{_plain(report.catalyst)}**\n{description}"
-    sources = "\n".join(_citation(source) for source in report.sources)
+    fields = [
+        {"name": "Confidence", "value": report.confidence.capitalize()},
+        {"name": "Evidence", "value": _points(report.evidence)},
+    ]
+    if report.potential_catalysts:
+        fields.append({
+            "name": "Potential catalysts",
+            "value": _points(report.potential_catalysts),
+        })
     return {
         "title": f"🔎 {title} | {status}",
         "color": COLORS[report.classification],
         "description": description,
-        "fields": [
-            {"name": "Confidence", "value": report.confidence.capitalize()},
-            {"name": "Evidence", "value": _points(report.evidence)},
-            {"name": "Uncertainties", "value": _points(report.uncertainties)},
-            {"name": "Sources", "value": sources or "None cited"},
-        ],
+        "fields": fields,
     }
