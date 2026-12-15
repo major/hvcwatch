@@ -2,6 +2,40 @@
 
 A bot that watches my inbox to find alerts from ThinkOrSwim.
 
+## 🔎 Optional research channel
+
+Set `OPENCODE_URL` (HTTPS origin), `OPENCODE_PASSWORD`, and `RESEARCH_WEBHOOK_URL`
+in the process environment. Create the second webhook in a different Discord
+channel. Do not add it to `DISCORD_WEBHOOK_URLS`. `OPENCODE_DIRECTORY` defaults
+to `/home/major/research-desk` on the server. See `.env.example`.
+
+After at least one immediate alert succeeds, hvcwatch queues one research job
+per ticker, timeframe, and alert date in the existing SQLite database. Persist
+that database across restarts and run one monitor per database. A background
+worker starts up to two OpenCode sessions at a time using `research-director`.
+It sends the symbol, timeframe, and date, not the email body or webhook.
+
+The worker checks every 20 seconds for a final answer starting with `HVC_FINAL:`.
+It ignores interim updates, stops waiting after an hour, and logs timeouts.
+It uses the same session's `/generate` endpoint to extract a JSON report. This
+additional generation can incur costs. The worker validates the fields and checks
+that each cited HTTPS URL appears in the director's answer. It renders one embed
+with confidence, evidence, uncertainties, and sources. Green means explained,
+yellow means a possible explanation, red means unexplained after completed
+checks, and gray means incomplete research.
+
+The worker retries failed requests or invalid reports up to three times. If
+extraction keeps failing, it logs the failure without posting raw text.
+Discord retries reuse the saved validated report. A crash or lost acknowledgment
+can still cause duplicate delivery.
+Stopping local polling does not cancel work on the server.
+
+Use a mailbox folder restricted to verified alert senders. Each eligible alert
+can incur research costs. Restrict the research agents' tools and credentials on
+the server, and set spending limits there. Treat generated summaries and links
+as unverified. The bot disables Discord mentions and links each source title
+to its original URL in the embed.
+
 ## Logging
 
 Logs go to stderr as JSON lines: one object per line with `timestamp` (UTC), `level`, `logger`, and `message`. Extra fields, such as ticker symbols, are top-level keys, and tracebacks appear under `exception`.

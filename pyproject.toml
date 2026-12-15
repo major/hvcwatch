@@ -11,6 +11,7 @@ dependencies = [
     "imap-tools>=1.16.0",
     "requests>=2.34.2",
     "httpx2>=2.16.2",
+    "pydantic>=2.12,<3",
 ]
 
 [project.scripts]

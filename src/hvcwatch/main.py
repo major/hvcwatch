@@ -1,8 +1,10 @@
 import logging
+from threading import Thread
 
 from hvcwatch import config
 from hvcwatch.email_monitor import connect_imap
 from hvcwatch.logging_config import setup_logging
+from hvcwatch.research import run_worker
 from hvcwatch.version import get_version_info
 
 logger = logging.getLogger(__name__)
@@ -19,6 +21,12 @@ def main() -> None:
 
     version_info = get_version_info()
     logger.info("Starting HVC Watch email monitor version=%s", version_info)
+    if settings.research_enabled:
+        Thread(target=run_worker, name="research", daemon=True).start()
+    elif settings.research_webhook_url:
+        logger.warning(
+            "Research disabled: check OpenCode URL, password and dedicated Discord webhook"
+        )
     connect_imap(
         settings.imap_host,
         settings.fastmail_user,

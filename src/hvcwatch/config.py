@@ -1,8 +1,9 @@
 """Configuration values for the stocknews package."""
 
 import os
+import re
 from collections.abc import Mapping
-from dataclasses import MISSING, dataclass, fields
+from dataclasses import MISSING, dataclass, field, fields
 from functools import cache
 from typing import Any
 
@@ -98,7 +99,9 @@ class Settings:
     discord_webhook_url: str | None = None  # Deprecated, use discord_webhook_urls
     discord_webhook_urls: str | None = None  # Comma-separated Discord webhook URLs
 
-    massive_api_key: str | None = None  # Massive API key for company name and ticker type lookups
+    massive_api_key: str | None = (
+        None  # Massive API key for company name and ticker type lookups
+    )
 
     hvcwatch_db_path: str | None = None  # SQLite database path for alert tracking
 
@@ -114,6 +117,23 @@ class Settings:
     imap_folder: str = "Trading/ToS Alerts"  # IMAP folder to monitor
 
     transparent_png: str = "https://major.io/transparent.png"
+
+    opencode_url: str = ""
+    opencode_directory: str = "/home/major/research-desk"
+    opencode_password: str | None = field(default=None, repr=False)
+    research_webhook_url: str | None = field(default=None, repr=False)
+
+    @property
+    def research_enabled(self) -> bool:
+        """Only send research to a dedicated Discord webhook."""
+        if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(:\d+)?/?", self.opencode_url):
+            return False
+        url = self.research_webhook_url or ""
+        if not (self.opencode_password or "").strip() or not re.fullmatch(
+            r"https://discord\.com/api/webhooks/\d+/[\w.-]+", url
+        ):
+            return False
+        return all(not dest.startswith(url) for dest in self.get_discord_webhook_urls())
 
     def __post_init__(self) -> None:
         """
