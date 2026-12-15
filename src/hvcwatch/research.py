@@ -146,8 +146,9 @@ def work_once(now: int) -> None:
                 f"literal prefix {MARKER} followed by the report. Include exact HTTPS "
                 "source URLs and identify any checks that could not be completed."
             )
-            _api(f"/{session}/prompt", {"text": prompt})
+            # A lost acknowledgment must not submit the same paid research twice.
             _save(key, started=now, due=now + POLL_SECONDS, failures=0)
+            _api(f"/{session}/prompt", {"text": prompt})
             logger.info("Research started job=%s session=%s", key, session)
     except (
         requests.RequestException,

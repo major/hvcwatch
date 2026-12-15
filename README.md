@@ -24,7 +24,10 @@ with confidence, evidence, uncertainties, and sources. Green means explained,
 yellow means a possible explanation, red means unexplained after completed
 checks, and gray means incomplete research.
 
-The worker retries failed requests or invalid reports up to three times. If
+The worker submits a research prompt at most once. If the acknowledgment is
+lost, it polls the saved session rather than risking a second paid investigation.
+If submission never reached the server, that job will time out.
+It retries other failed requests or invalid reports up to three times. If
 extraction keeps failing, it logs the failure without posting raw text.
 Discord retries reuse the saved validated report. A crash or lost acknowledgment
 can still cause duplicate delivery.

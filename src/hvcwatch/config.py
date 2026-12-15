@@ -129,11 +129,12 @@ class Settings:
         if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(:\d+)?/?", self.opencode_url):
             return False
         url = self.research_webhook_url or ""
-        if not (self.opencode_password or "").strip() or not re.fullmatch(
-            r"https://discord\.com/api/webhooks/\d+/[\w.-]+", url
-        ):
+        webhook = re.fullmatch(r"https://discord\.com/api/webhooks/(\d+)/[\w.-]+", url)
+        if not (self.opencode_password or "").strip() or not webhook:
             return False
-        return all(not dest.startswith(url) for dest in self.get_discord_webhook_urls())
+        # Discord API versions and query parameters do not change webhook identity.
+        path = f"/webhooks/{webhook[1]}/"
+        return all(path not in dest for dest in self.get_discord_webhook_urls())
 
     def __post_init__(self) -> None:
         """

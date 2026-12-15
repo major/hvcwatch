@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import date
 
 import pytest
+import requests
 
 from hvcwatch import db
 from hvcwatch.config import Settings
@@ -41,9 +42,31 @@ def test_research_destination_is_separate():
     assert settings.get_discord_webhook_urls() == [WEBHOOK_URL]
     assert settings.research_enabled
     assert not replace(settings, discord_webhook_url=HOOK).research_enabled
+    alias = HOOK.replace("/api/", "/api/v10/") + "?wait=true"
+    assert not replace(settings, discord_webhook_urls=alias).research_enabled
     assert not replace(
         settings, opencode_url="http://insecure.example.org"
     ).research_enabled
+
+
+def test_lost_prompt_response_resumes_session(override_settings, http_mock):
+    """A timeout after submission must not start another paid investigation."""
+    override_settings(
+        research_webhook_url=HOOK, opencode_password="test", opencode_url=SERVER
+    )
+    db.record_alert("PGY", "daily", DAY)
+    http_mock.post(API, json={"data": {"id": "ses_test", "agent": "research-director"}})
+    http_mock.post(API + "/ses_test/prompt", body=requests.ReadTimeout())
+    http_mock.get(API + "/ses_test/message", json={"data": [{"type": "user"}]})
+
+    work_once(100)
+    work_once(140)
+
+    assert [call.request.url for call in http_mock.calls] == [
+        API,
+        API + "/ses_test/prompt",
+        API + "/ses_test/message",
+    ]
 
 
 @pytest.fixture
