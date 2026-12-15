@@ -47,7 +47,7 @@ def test_research_destination_is_separate():
 
 
 @pytest.fixture
-def delayed_job(override_settings, http_mock):
+def delayed_job(override_settings, http_mock, request):
     """Queue one alert and let the director go idle before the final answer."""
     override_settings(
         research_webhook_url=HOOK, opencode_password="test", opencode_url=SERVER
@@ -58,7 +58,11 @@ def delayed_job(override_settings, http_mock):
     http_mock.post(API, json={"data": {"id": "ses_test", "agent": "research-director"}})
     http_mock.post(API + "/ses_test/prompt", json={"data": {}})
     idle = {"type": "idle", "outcome": "succeeded"}
-    for text in ["Still waiting", f"HVC_FINAL: Russell inclusion [Index]({SOURCE})"]:
+    marker = getattr(request, "param", "HVC_FINAL:")
+    for text in [
+        "Waiting for HVC_FINAL:",
+        f"{marker} Russell inclusion [Index]({SOURCE})",
+    ]:
         http_mock.get(
             API + "/ses_test/message",
             json={
@@ -75,6 +79,7 @@ def delayed_job(override_settings, http_mock):
         )
 
 
+@pytest.mark.parametrize("delayed_job", ["HVC_FINAL:", "# HVC_FINAL:"], indirect=True)
 def test_delayed_research(delayed_job, http_mock):
     """Retry malformed extraction and Discord separately without rerunning research."""
     generate = API + "/ses_test/generate"

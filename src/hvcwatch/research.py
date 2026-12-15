@@ -49,6 +49,8 @@ def _final(messages: list[dict]) -> str | None:
     text = "\n".join(
         part["text"] for part in reply["content"] if part["type"] == "text"
     ).strip()
+    # The director sometimes formats the final marker as a Markdown heading.
+    text = re.sub(r"^#{1,6}[ \t]+", "", text)
     if text.startswith(MARKER):
         return text.removeprefix(MARKER).strip() or None
     return None
