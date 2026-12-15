@@ -147,7 +147,8 @@ def work_once(now: int) -> None:
                 "source URLs and identify any checks that could not be completed."
             )
             # A lost acknowledgment must not submit the same paid research twice.
-            _save(key, started=now, due=now + POLL_SECONDS, failures=0)
+            failures = 0
+            _save(key, started=now, due=now + POLL_SECONDS, failures=failures)
             _api(f"/{session}/prompt", {"text": prompt})
             logger.info("Research started job=%s session=%s", key, session)
     except (

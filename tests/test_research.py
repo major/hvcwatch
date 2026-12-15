@@ -49,21 +49,26 @@ def test_research_destination_is_separate():
     ).research_enabled
 
 
-def test_lost_prompt_response_resumes_session(override_settings, http_mock):
+@pytest.mark.parametrize("creation_failures", [0, 3])
+def test_lost_prompt_response_resumes_session(
+    override_settings, http_mock, creation_failures
+):
     """A timeout after submission must not start another paid investigation."""
     override_settings(
         research_webhook_url=HOOK, opencode_password="test", opencode_url=SERVER
     )
     db.record_alert("PGY", "daily", DAY)
+    for _ in range(creation_failures):
+        http_mock.post(API, status=503)
     http_mock.post(API, json={"data": {"id": "ses_test", "agent": "research-director"}})
     http_mock.post(API + "/ses_test/prompt", body=requests.ReadTimeout())
     http_mock.get(API + "/ses_test/message", json={"data": [{"type": "user"}]})
 
-    work_once(100)
-    work_once(140)
+    for attempt in range(creation_failures + 2):
+        work_once(100 + 150 * attempt)
 
     assert [call.request.url for call in http_mock.calls] == [
-        API,
+        *([API] * (creation_failures + 1)),
         API + "/ses_test/prompt",
         API + "/ses_test/message",
     ]
