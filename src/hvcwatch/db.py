@@ -7,6 +7,7 @@ once without writing to the server.
 """
 
 import logging
+import re
 import sqlite3
 from contextlib import closing
 from datetime import date
@@ -25,6 +26,17 @@ CREATE TABLE IF NOT EXISTS hvc_alerts (
     PRIMARY KEY (ticker, timeframe, alert_date)
 );
 CREATE INDEX IF NOT EXISTS idx_ticker_timeframe ON hvc_alerts(ticker, timeframe);
+CREATE TABLE IF NOT EXISTS research_jobs (
+    ticker TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    alert_date TEXT NOT NULL,
+    session_id TEXT,
+    started INTEGER,
+    summary TEXT,
+    due INTEGER DEFAULT 0,
+    failures INTEGER DEFAULT 0,
+    PRIMARY KEY (ticker, timeframe, alert_date)
+);
 CREATE TABLE IF NOT EXISTS mailbox_cursor (
     folder TEXT PRIMARY KEY,
     uidvalidity INTEGER NOT NULL,
@@ -151,6 +163,18 @@ def record_alert(ticker: str, timeframe: Timeframe, alert_date: date) -> None:
             "INSERT OR REPLACE INTO hvc_alerts (ticker, timeframe, alert_date) VALUES (?, ?, ?)",
             (ticker.upper(), timeframe, alert_date.isoformat()),
         )
+        if config.get_settings().research_enabled and re.fullmatch(
+            r"[A-Z][A-Z0-9]{0,9}", ticker.upper()
+        ):
+            # Queue in the same transaction, never during a network request.
+            try:
+                conn.execute(
+                    """INSERT OR IGNORE INTO research_jobs (ticker, timeframe, alert_date)
+                    VALUES (?, ?, ?)""",
+                    (ticker.upper(), timeframe, alert_date.isoformat()),
+                )
+            except sqlite3.Error:
+                logger.exception("Could not queue research ticker=%s", ticker)
         conn.commit()
         logger.debug(
             "Recorded alert ticker=%s timeframe=%s alert_date=%s",
