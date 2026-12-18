@@ -12,25 +12,28 @@ to `/home/major/research-desk` on the server. See `.env.example`.
 After at least one immediate alert succeeds, hvcwatch queues one research job
 per ticker, timeframe, and alert date in the existing SQLite database. Persist
 that database across restarts and run one monitor per database. A background
-worker starts up to two OpenCode sessions at a time using `research-director`.
-It sends the symbol, timeframe, and date, not the email body or webhook.
+worker starts up to two OpenCode sessions at a time using the Build agent
+(`build`) and explicitly selects the model `opencode-go/deepseek-v4.1-flash`
+(`providerID: "opencode-go"`, `id: "deepseek-v4.1-flash"`) when creating the
+session. It sends the symbol, timeframe, and date, not the email body or webhook.
 
-The worker checks every 20 seconds for a final answer starting with `HVC_FINAL:`.
-It ignores interim updates, stops waiting after an hour, and logs timeouts.
-It uses the same session's `/generate` endpoint to extract a JSON report. This
-additional generation can incur costs. The worker validates the fields and checks
-that each cited HTTPS URL appears in the director's answer. It renders one embed
-with confidence, evidence, and up to three potential catalysts when available.
-Source links and data gaps are used for validation, not shown as Discord fields.
-Green means explained,
-yellow means a possible explanation, red means unexplained after completed
-checks, and gray means incomplete research.
+The worker prompts the remote `volume-catalyst-attribution` skill and checks
+every 20 seconds for the Build agent's final answer. It ignores interim updates,
+stops waiting after an hour, and logs timeouts. The skill returns the complete
+report as JSON (including 0-3 ranked catalysts), so the worker validates it
+directly without an extra `/generate` extraction turn. It renders one compact,
+field-free Discord badge with the title's symbol, timeframe, daily move, and
+relative volume; the session close, volume, and 20-day average; a bold top
+catalyst; up to three ranked catalyst rows with confidence bars; and an optional
+follow-through note. HVC qualification notes and source details are not shown,
+and the embed never warns when a session is below the 3x threshold. Green means
+the session closed up, red means it closed down, and gray means flat.
 
 The worker submits a research prompt at most once. If the acknowledgment is
 lost, it polls the saved session rather than risking a second paid investigation.
 If submission never reached the server, that job will time out.
 It retries other failed requests or invalid reports up to three times. If
-extraction keeps failing, it logs the failure without posting raw text.
+validation keeps failing, it logs the failure without posting raw text.
 Discord retries reuse the saved validated report. A crash or lost acknowledgment
 can still cause duplicate delivery.
 Stopping local polling does not cancel work on the server.

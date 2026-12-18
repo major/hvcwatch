@@ -9,11 +9,12 @@ from contextlib import closing
 import requests
 
 from hvcwatch import config, db
-from hvcwatch.report import EXTRACTION_PROMPT, Report, research_embed, validate_report
+from hvcwatch.report import Report, research_embed, validate_report
 
 logger = logging.getLogger(__name__)
-DIRECTOR = "research-director"
-MARKER = "HVC_FINAL:"
+AGENT = "build"
+MODEL = {"id": "deepseek-v4.1-flash", "providerID": "opencode-go"}
+SKILL = "volume-catalyst-attribution"
 POLL_SECONDS = 20
 TIMEOUT_SECONDS = 3600
 
@@ -26,7 +27,7 @@ def _api(suffix: str, payload: dict | None = None):
         settings.opencode_url.rstrip("/") + "/api/session" + suffix,
         json=payload,
         auth=("opencode", settings.opencode_password or ""),
-        timeout=90 if suffix.endswith("/generate") else 20,
+        timeout=20,
         allow_redirects=False,
     )
     if not 200 <= response.status_code < 300:
@@ -35,39 +36,34 @@ def _api(suffix: str, payload: dict | None = None):
 
 
 def _final(messages: list[dict]) -> str | None:
-    """An idle turn can just mean the director is waiting for specialists."""
+    """Wait for the Build agent's stopped final answer."""
     if len(messages) < 2 or messages[0].get("type") != "idle":
         return None
     reply = messages[1]
     if (
         messages[0].get("outcome") != "succeeded"
         or reply.get("type") != "assistant"
-        or reply.get("agent") != DIRECTOR
+        or reply.get("agent") != AGENT
         or reply.get("finish") != "stop"
     ):
         return None
-    text = "\n".join(
-        part["text"] for part in reply["content"] if part["type"] == "text"
-    ).strip()
-    # The director sometimes formats the final marker as a Markdown heading.
-    text = re.sub(r"^#{1,6}[ \t]+", "", text)
-    if text.startswith(MARKER):
-        return text.removeprefix(MARKER).strip() or None
-    return None
+    return (
+        "\n".join(
+            part["text"] for part in reply["content"] if part["type"] == "text"
+        ).strip()
+        or None
+    )
 
 
 def _extract(session: str) -> str | None:
-    """Format completed research without appending another turn to the session."""
-    original = _final(_api(f"/{session}/message"))
-    if not original:
-        return None
-    generated = _api(f"/{session}/generate", {"prompt": EXTRACTION_PROMPT})
-    return validate_report(generated["text"], original).model_dump_json()
+    """Parse the skill's JSON directly without another generation turn."""
+    text = _final(_api(f"/{session}/message"))
+    return validate_report(text).model_dump_json() if text else None
 
 
-def _deliver(title: str, summary: str) -> None:
+def _deliver(ticker: str, timeframe: str, summary: str) -> None:
     """Render the saved report on every attempt without repeating extraction."""
-    embed = research_embed(title, Report.model_validate_json(summary))
+    embed = research_embed(ticker, timeframe, Report.model_validate_json(summary))
     response = requests.post(
         config.get_settings().research_webhook_url or "",
         json={"embeds": [embed], "allowed_mentions": {"parse": []}},
@@ -106,7 +102,7 @@ def work_once(now: int) -> None:
     title = f"{ticker} {timeframe} HVC | {day}"
     try:
         if summary:
-            _deliver(title, summary)
+            _deliver(ticker, timeframe, summary)
             _save(key, due=None, summary=None)
             logger.info("Research delivered job=%s session=%s", key, session)
         elif started is not None:
@@ -126,7 +122,8 @@ def work_once(now: int) -> None:
                 info = _api(
                     "",
                     {
-                        "agent": DIRECTOR,
+                        "agent": AGENT,
+                        "model": MODEL,
                         "location": {
                             "directory": config.get_settings().opencode_directory
                         },
@@ -134,17 +131,16 @@ def work_once(now: int) -> None:
                     },
                 )
                 session = info["id"]
-                if info["agent"] != DIRECTOR or not re.fullmatch(r"ses_\w+", session):
+                if info["agent"] != AGENT or not re.fullmatch(r"ses_\w+", session):
                     raise ValueError("Unexpected OpenCode session")
                 _save(key, session_id=session)
             prompt = (
-                f"Research this high-volume stock alert: {title}. Use only public sources, "
-                "read-only. Do not trade, post messages, or modify files. Compare volume "
-                "and price to the baseline, explain likely catalysts with dated source "
-                "links, confidence and data gaps. Distinguish facts from hypotheses. "
-                "Wait for all specialists. Only your final answer must start with the "
-                f"literal prefix {MARKER} followed by the report. Include exact HTTPS "
-                "source URLs and identify any checks that could not be completed."
+                f"Use the {SKILL} skill to attribute the high-volume session (HVC) "
+                f"for {ticker} on {day} (the completed US trading session yesterday). "
+                "Follow the skill's workflow and load any referenced skills it requires. "
+                "Work read-only and use dated public/dataset sources. When finished, "
+                "return only the pretty-printed valid JSON object in the skill's exact "
+                "output schema, with no Markdown code fences or extra commentary."
             )
             # A lost acknowledgment must not submit the same paid research twice.
             failures = 0
