@@ -22,10 +22,10 @@ every 20 seconds for the Build agent's final answer. It ignores interim updates,
 stops waiting after an hour, and logs timeouts. The skill returns the complete
 report as JSON (including 0-3 ranked catalysts), so the worker validates it
 directly without an extra `/generate` extraction turn. It renders one compact,
-field-free Discord badge with the title's symbol, timeframe, daily move, and
-relative volume; the session close, volume, and 20-day average; a bold top
-catalyst; up to three ranked catalyst rows with confidence bars; and an optional
-follow-through note. HVC qualification notes and source details are not shown,
+field-free Discord badge titled with the symbol and timeframe, then a bold top
+catalyst, up to three ranked catalyst rows with confidence bars, and an optional
+follow-through note. HVC qualification notes, price details, and source details
+are not shown,
 and the embed never warns when a session is below the 3x threshold. Green means
 the session closed up, red means it closed down, and gray means flat.
 

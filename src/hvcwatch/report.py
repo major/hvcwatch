@@ -5,8 +5,6 @@ from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from hvcwatch.notification import format_price, format_volume
-
 Symbol = Annotated[str, Field(min_length=1, max_length=10, pattern=r"^[A-Z][A-Z0-9]*$")]
 SessionDate = Annotated[
     str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", min_length=10, max_length=10)
@@ -88,14 +86,6 @@ def _plain(text: str) -> str:
     return re.sub(r"([\\`*_{}\[\]()<>|~#])", r"\\\1", text)
 
 
-def _average_volume(value: float) -> str:
-    """Show the prior 20-session baseline with two compact decimal places."""
-    for threshold, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if value >= threshold:
-            return f"{value / threshold:.2f}{suffix}"
-    return f"{value:.0f}"
-
-
 def _confidence_bar(percent: int) -> str:
     """Fill one block per ten confidence points, rounding down."""
     filled = min(10, max(0, percent // 10))
@@ -103,15 +93,8 @@ def _confidence_bar(percent: int) -> str:
 
 
 def research_embed(ticker: str, timeframe: str, report: Report) -> dict:
-    """Render one field-free badge with price, top catalyst and ranked rows."""
+    """Render one field-free badge with the top catalyst and ranked rows."""
     volume = report.volume_context
-    arrow = (
-        "🔺"
-        if volume.daily_change_pct > 0
-        else "🔻"
-        if volume.daily_change_pct < 0
-        else "➖"
-    )
     direction = (
         "up"
         if volume.daily_change_pct > 0
@@ -119,16 +102,9 @@ def research_embed(ticker: str, timeframe: str, report: Report) -> dict:
         if volume.daily_change_pct < 0
         else "flat"
     )
-    lines = [
-        f"{arrow} {format_price(volume.close)} · {format_volume(volume.volume)} vol · "
-        f"20D avg {_average_volume(volume.prior_20_session_avg_volume)}"
-    ]
     if report.catalysts_ranked:
         top = report.catalysts_ranked[0]
-        lines.extend([
-            f"**{top.confidence_pct}% — {_plain(top.catalyst)}**",
-            "",
-        ])
+        lines = [f"**{top.confidence_pct}% — {_plain(top.catalyst)}**", ""]
         medals = ("🥇", "🥈", "🥉")
         lines.extend(
             f"{medals[index]} {catalyst.confidence_pct}% "
@@ -136,15 +112,12 @@ def research_embed(ticker: str, timeframe: str, report: Report) -> dict:
             for index, catalyst in enumerate(report.catalysts_ranked)
         )
     else:
-        lines.extend(["", "No ranked catalysts identified."])
+        lines = ["No ranked catalysts identified."]
     follow_note = report.follow_through_after_volume_day.note.strip()
     if follow_note:
         lines.extend(["", f"Follow-through: {_plain(follow_note)}"])
     return {
-        "title": (
-            f"{ticker} · {timeframe.capitalize()} HVC · "
-            f"{volume.daily_change_pct:+.1f}% · {volume.relative_volume:.1f}×"
-        ),
+        "title": f"{ticker} · {timeframe.capitalize()} HVC",
         "color": COLORS[direction],
         "description": "\n".join(lines),
     }

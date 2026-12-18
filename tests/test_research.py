@@ -183,10 +183,9 @@ def test_delayed_research(delayed_job, http_mock):
     assert "content" not in message and "flags" not in message
     (embed,) = message["embeds"]
     assert embed == {
-        "title": "PGY · Daily HVC · -5.1% · 4.3×",
+        "title": "PGY · Daily HVC",
         "color": 0xE74C3C,
         "description": (
-            "🔻 $12.34 · 6.2M vol · 20D avg 1.45M\n"
             "**95% — Russell inclusion**\n"
             "\n"
             "🥇 95% ▰▰▰▰▰▰▰▰▰▱ Russell inclusion\n"
@@ -252,7 +251,7 @@ def test_catalyst_count_bounds(count):
         REPORT | {"catalysts_ranked": REPORT["catalysts_ranked"][:count]}
     )
     embed = research_embed("PGY", "daily", report)
-    assert embed["title"] == "PGY · Daily HVC · -5.1% · 4.3×"
+    assert embed["title"] == "PGY · Daily HVC"
     assert "fields" not in embed
     if count == 0:
         assert "No ranked catalysts identified." in embed["description"]
@@ -263,7 +262,7 @@ def test_catalyst_count_bounds(count):
 
 
 def test_positive_close_uses_up_badge():
-    """Positive sessions get an up arrow, green badge, and signed percentage."""
+    """Positive sessions get a green badge without repeating price details."""
     report = Report.model_validate(
         REPORT
         | {
@@ -272,9 +271,11 @@ def test_positive_close_uses_up_badge():
         }
     )
     embed = research_embed("PGY", "daily", report)
-    assert embed["title"].startswith("PGY · Daily HVC · +13.9% · 2.8×")
+    assert embed["title"] == "PGY · Daily HVC"
     assert embed["color"] == 0x2ECC71
-    assert embed["description"].startswith("🔺 ")
+    assert embed["description"].startswith("**95% — Russell inclusion**")
+    assert "$12.34" not in embed["description"]
+    assert "20D avg" not in embed["description"]
 
 
 def test_validate_report_accepts_empty_catalysts():
