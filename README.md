@@ -13,8 +13,8 @@ After at least one immediate alert succeeds, hvcwatch queues one research job
 per ticker, timeframe, and alert date in the existing SQLite database. Persist
 that database across restarts and run one monitor per database. A background
 worker starts up to two OpenCode sessions at a time using the Build agent
-(`build`) and explicitly selects the model `opencode-go/deepseek-v4.1-flash`
-(`providerID: "opencode-go"`, `id: "deepseek-v4.1-flash"`) when creating the
+(`build`) and explicitly selects the model `opencode-go/glm-5.4`
+(`providerID: "opencode-go"`, `id: "glm-5.4"`) when creating the
 session. It sends the symbol, timeframe, and date, not the email body or webhook.
 
 The worker prompts the remote `volume-catalyst-attribution` skill and checks

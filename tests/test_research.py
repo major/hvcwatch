@@ -17,7 +17,7 @@ HOOK = "https://discord.com/api/webhooks/222/context"
 SERVER = "https://opencode.example.org"
 API = SERVER + "/api/session"
 DAY = date(2026, 12, 11)
-MODEL = {"id": "deepseek-v4.1-flash", "providerID": "opencode-go"}
+MODEL = {"id": "glm-5.4", "providerID": "opencode-go"}
 REPORT = {
     "symbol": "PGY",
     "session": "2026-12-11",

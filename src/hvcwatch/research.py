@@ -13,7 +13,7 @@ from hvcwatch.report import Report, research_embed, validate_report
 
 logger = logging.getLogger(__name__)
 AGENT = "build"
-MODEL = {"id": "deepseek-v4.1-flash", "providerID": "opencode-go"}
+MODEL = {"id": "glm-5.4", "providerID": "opencode-go"}
 SKILL = "volume-catalyst-attribution"
 POLL_SECONDS = 20
 TIMEOUT_SECONDS = 3600
