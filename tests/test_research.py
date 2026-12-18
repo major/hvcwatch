@@ -281,3 +281,10 @@ def test_validate_report_accepts_empty_catalysts():
     """An empty ranked list is valid evidence of no catalyst candidates."""
     report = validate_report(json.dumps(REPORT | {"catalysts_ranked": []}))
     assert report.catalysts_ranked == []
+
+
+def test_validate_report_accepts_optional_day_high():
+    """Live skill output may include the optional session high."""
+    context = REPORT["volume_context"] | {"day_high": 13.1}
+    report = validate_report(json.dumps(REPORT | {"volume_context": context}))
+    assert report.volume_context.day_high == 13.1

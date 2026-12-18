@@ -32,6 +32,7 @@ class VolumeContext(BaseModel):
     daily_change_pct: float
     open: float
     day_low: float
+    day_high: float | None = None
     volume: int = Field(ge=0)
     prior_20_session_avg_volume: float = Field(ge=0)
     relative_volume: float = Field(ge=0)
