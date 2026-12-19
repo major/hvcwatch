@@ -1,6 +1,6 @@
 # 🏗️ Stage 1: build the virtual environment with uv
-FROM docker.io/library/python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS builder
-COPY --from=ghcr.io/astral-sh/uv:latest@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /uvx /bin/
+FROM docker.io/library/python:3.15-slim@sha256:edf7a1601bb0a16398470e692a3461bd80d83507b1ca2b7a2715382d867478b4 AS builder
+COPY --from=ghcr.io/astral-sh/uv:latest@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /bin/
 
 # ⚙️ Compile bytecode, copy files instead of linking, and never download a Python
 # The venv links to the base image's Python, so the runtime stage must use the same image
@@ -20,7 +20,7 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 # 🚀 Stage 2: runtime image with no uv and no build tools
-FROM docker.io/library/python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+FROM docker.io/library/python:3.15-slim@sha256:edf7a1601bb0a16398470e692a3461bd80d83507b1ca2b7a2715382d867478b4
 
 # 🏷️ Capture git commit info at build time (final stage only, so it does not bust the cache)
 ARG GIT_COMMIT=unknown
