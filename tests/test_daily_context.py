@@ -3,7 +3,7 @@
 import json
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -183,7 +183,7 @@ def test_disabling_daily_context_pauses_unstarted_jobs(
     """A legacy research channel must not cause a paused daily job to start."""
     process_email_message(daily_alert)
     with closing(db._get_connection()) as conn, conn:
-        conn.execute("UPDATE research_jobs SET session_id='ses_saved'")
+        conn.execute("UPDATE daily_context_jobs SET session_id='ses_saved'")
     settings = replace(
         config.get_settings(),
         daily_hvc_context=False,
@@ -195,3 +195,22 @@ def test_disabling_daily_context_pauses_unstarted_jobs(
     work_once(AFTER_CLOSE)
 
     assert len(http_mock.calls) == 2
+
+
+def test_daily_jobs_are_invisible_to_a_legacy_worker(daily_alert, monkeypatch):
+    """A rollback must leave the legacy queue eligible without picking up daily edits."""
+    settings = replace(
+        config.get_settings(),
+        research_webhook_url="https://discord.com/api/webhooks/103/research",
+    )
+    monkeypatch.setattr(config, "get_settings", lambda: settings)
+    process_email_message(daily_alert)
+    db.record_alert("SPY", "weekly", date.fromisoformat(DAY))
+
+    with closing(db._get_connection()) as conn:
+        eligible = conn.execute(
+            "SELECT ticker, timeframe FROM research_jobs WHERE due <= ? ORDER BY due",
+            (AFTER_CLOSE,),
+        ).fetchall()
+
+    assert eligible == [("SPY", "weekly")]

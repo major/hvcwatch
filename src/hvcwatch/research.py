@@ -202,12 +202,13 @@ def _deliver(title: str, summary: str) -> None:
         raise ValueError("Discord research delivery failed")
 
 
-def _save(job_id: int, **changes) -> None:
+def _save(job_id: int, daily: bool, **changes) -> None:
     """Checkpoint one stage, releasing SQLite before the next network call."""
     columns = ", ".join(f"{key}=?" for key in changes)
+    table = "daily_context_jobs" if daily else "research_jobs"
     with closing(db._get_connection()) as conn, conn:
         conn.execute(
-            f"UPDATE research_jobs SET {columns} WHERE rowid=?",
+            f"UPDATE {table} SET {columns} WHERE rowid=?",
             (*changes.values(), job_id),
         )
 
@@ -232,7 +233,7 @@ def _start_research(
             raise ValueError("Unexpected OpenCode session")
         if daily:
             _check_daily_session(info)
-        _save(key, session_id=session)
+        _save(key, daily, session_id=session)
     elif daily:
         _check_daily_session(_api(f"/{session}"))
     if daily:
@@ -262,11 +263,11 @@ def _start_research(
             ),
         }
     # A lost acknowledgment must not submit the same paid research twice.
-    _save(key, started=now, due=now + POLL_SECONDS, failures=0)
+    _save(key, daily, started=now, due=now + POLL_SECONDS, failures=0)
     try:
         _api(f"/{session}/prompt", payload)
     except API_ERRORS as exc:
-        _save(key, due=now + 30, failures=1)
+        _save(key, daily, due=now + 30, failures=1)
         logger.warning(
             "Research submission uncertain job=%s error=%s", key, type(exc).__name__
         )
@@ -288,21 +289,19 @@ def work_once(now: int) -> None:
     """Advance one due job. Only one worker owns the queue per database."""
     with closing(db._get_connection()) as conn:
         row = conn.execute(
-            """WITH jobs AS (
-                   SELECT rowid, *, timeframe='daily' AND EXISTS (
-                       SELECT 1 FROM daily_context_messages AS message
-                       WHERE message.ticker=job.ticker AND message.alert_date=job.alert_date
-                   ) AS daily_context FROM research_jobs AS job WHERE due IS NOT NULL
-               ), enabled AS (
-                   SELECT * FROM jobs WHERE (NOT daily_context AND ?) OR
-                       (daily_context AND (? OR started IS NOT NULL OR summary IS NOT NULL))
+            """WITH enabled AS (
+                   SELECT rowid, *, 0 AS daily_context FROM research_jobs
+                   WHERE due IS NOT NULL AND ?
+                   UNION ALL
+                   SELECT rowid, *, 1 AS daily_context FROM daily_context_jobs
+                   WHERE due IS NOT NULL AND (? OR started IS NOT NULL OR summary IS NOT NULL)
                )
                SELECT rowid, ticker, timeframe, alert_date, session_id,
                       started, summary, failures, daily_context FROM enabled
                WHERE due <= ? AND (session_id IS NOT NULL OR summary IS NOT NULL OR
                    (SELECT count(*) FROM enabled
                     WHERE session_id IS NOT NULL AND summary IS NULL) < 2)
-               ORDER BY due, rowid LIMIT 1""",
+               ORDER BY due, rowid, daily_context LIMIT 1""",
             (
                 config.get_settings().research_enabled,
                 config.get_settings().daily_context_enabled,
@@ -317,22 +316,23 @@ def work_once(now: int) -> None:
         if summary:
             if daily:
                 _edit_daily_alerts(ticker, day, summary)
-                _save(key, due=None)
+                _save(key, daily, due=None)
             else:
                 _deliver(title, summary)
-                _save(key, due=None, summary=None)
+                _save(key, daily, due=None, summary=None)
             logger.info("Research delivered job=%s session=%s", key, session)
         elif started is not None:
             if now - started >= TIMEOUT_SECONDS:
                 if daily:
-                    _save(key, due=now, summary=UNAVAILABLE, failures=0)
+                    _save(key, daily, due=now, summary=UNAVAILABLE, failures=0)
                 else:
-                    _save(key, due=None)
+                    _save(key, daily, due=None)
                 logger.warning("Research timed out job=%s session=%s", key, session)
                 return
             result = _daily_result(session, ticker, day) if daily else _extract(session)
             _save(
                 key,
+                daily,
                 summary=result,
                 due=now if result else now + POLL_SECONDS,
                 failures=0,
@@ -343,9 +343,9 @@ def work_once(now: int) -> None:
         # Exception messages may contain webhook tokens. Never log URLs.
         retry = now + 30 * 2**failures if failures < 3 else None
         if retry is None and daily and summary is None:
-            _save(key, due=now, summary=UNAVAILABLE, failures=0)
+            _save(key, daily, due=now, summary=UNAVAILABLE, failures=0)
         else:
-            _save(key, due=retry, failures=failures + 1)
+            _save(key, daily, due=retry, failures=failures + 1)
         logger.warning(
             "Research error job=%s error=%s retry_at=%s", key, type(exc).__name__, retry
         )

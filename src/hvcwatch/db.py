@@ -19,15 +19,7 @@ from hvcwatch.types import DiscordReceipt, Timeframe
 
 logger = logging.getLogger(__name__)
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS hvc_alerts (
-    ticker TEXT NOT NULL,
-    timeframe TEXT NOT NULL,
-    alert_date DATE NOT NULL,
-    PRIMARY KEY (ticker, timeframe, alert_date)
-);
-CREATE INDEX IF NOT EXISTS idx_ticker_timeframe ON hvc_alerts(ticker, timeframe);
-CREATE TABLE IF NOT EXISTS research_jobs (
+_JOB_COLUMNS = """
     ticker TEXT NOT NULL,
     timeframe TEXT NOT NULL,
     alert_date TEXT NOT NULL,
@@ -37,7 +29,18 @@ CREATE TABLE IF NOT EXISTS research_jobs (
     due INTEGER DEFAULT 0,
     failures INTEGER DEFAULT 0,
     PRIMARY KEY (ticker, timeframe, alert_date)
+"""
+
+_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS hvc_alerts (
+    ticker TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    alert_date DATE NOT NULL,
+    PRIMARY KEY (ticker, timeframe, alert_date)
 );
+CREATE INDEX IF NOT EXISTS idx_ticker_timeframe ON hvc_alerts(ticker, timeframe);
+CREATE TABLE IF NOT EXISTS research_jobs ({_JOB_COLUMNS});
+CREATE TABLE IF NOT EXISTS daily_context_jobs ({_JOB_COLUMNS});
 CREATE TABLE IF NOT EXISTS daily_context_messages (
     ticker TEXT NOT NULL,
     alert_date TEXT NOT NULL,
@@ -192,7 +195,7 @@ def record_alert(
                 alert_date, time(20, 15), tzinfo=ZoneInfo("America/New_York")
             )
             conn.execute(
-                """INSERT OR IGNORE INTO research_jobs (ticker, timeframe, alert_date, due)
+                """INSERT OR IGNORE INTO daily_context_jobs (ticker, timeframe, alert_date, due)
                    VALUES (?, ?, ?, ?)""",
                 (*key, int(due.timestamp())),
             )

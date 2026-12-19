@@ -21,6 +21,9 @@ source notes, and follow-through stay in SQLite. The worker stores message
 IDs and webhook IDs, and uses the configured webhook URL for the edit.
 Persist SQLite across restarts and run one monitor per database.
 Turning off daily context pauses jobs that have not started OpenCode research.
+If the separate research channel is also disabled, the worker stops and
+pending messages stay as-is until research is re-enabled. Older versions
+cannot pick up daily context jobs because they use a separate queue.
 
 The daily mode does not require `RESEARCH_WEBHOOK_URL`. If you also configure
 the separate research channel below, newly enriched daily alerts use in-place
