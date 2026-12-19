@@ -7,15 +7,30 @@ import time
 from contextlib import closing
 
 import requests
+from pydantic import ValidationError
 
 from hvcwatch import config, db
+from hvcwatch.daily_context import DailyContext
+from hvcwatch.notification import DiscordDeliveryError, edit_alert, webhook_destination
 from hvcwatch.report import EXTRACTION_PROMPT, Report, research_embed, validate_report
+from hvcwatch.types import DiscordReceipt
 
 logger = logging.getLogger(__name__)
 DIRECTOR = "research-director"
+SKILL = "volume-catalyst-attribution"
+SKILL_AGENT = "build"
+SKILL_MODEL = {"id": "gpt-6.2-sol", "providerID": "openai", "variant": "medium"}
+UNAVAILABLE = "null"
 MARKER = "HVC_FINAL:"
 POLL_SECONDS = 20
 TIMEOUT_SECONDS = 3600
+API_ERRORS = (
+    requests.RequestException,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+)
 
 
 def _api(suffix: str, payload: dict | None = None):
@@ -34,21 +49,28 @@ def _api(suffix: str, payload: dict | None = None):
     return response.json()["data"]
 
 
-def _final(messages: list[dict]) -> str | None:
-    """An idle turn can just mean the director is waiting for specialists."""
+def _reply(messages: list[dict], agent: str) -> str | None:
+    """Read the completed reply from the selected agent."""
     if len(messages) < 2 or messages[0].get("type") != "idle":
         return None
     reply = messages[1]
     if (
         messages[0].get("outcome") != "succeeded"
         or reply.get("type") != "assistant"
-        or reply.get("agent") != DIRECTOR
+        or reply.get("agent") != agent
         or reply.get("finish") != "stop"
     ):
         return None
-    text = "\n".join(
+    return "\n".join(
         part["text"] for part in reply["content"] if part["type"] == "text"
     ).strip()
+
+
+def _final(messages: list[dict]) -> str | None:
+    """An idle director turn can be an interim update while specialists work."""
+    text = _reply(messages, DIRECTOR)
+    if not text:
+        return None
     # The director sometimes formats the final marker as a Markdown heading.
     text = re.sub(r"^#{1,6}[ \t]+", "", text)
     if text.startswith(MARKER):
@@ -63,6 +85,65 @@ def _extract(session: str) -> str | None:
         return None
     generated = _api(f"/{session}/generate", {"prompt": EXTRACTION_PROMPT})
     return validate_report(generated["text"], original).model_dump_json()
+
+
+def _daily_result(session: str, ticker: str, day: str) -> str | None:
+    """Read the skill's JSON directly, or mark a terminal invalid reply unavailable."""
+    messages = _api(f"/{session}/message")
+    if not messages or messages[0].get("type") != "idle":
+        return None
+    try:
+        report = DailyContext.model_validate_json(_reply(messages, SKILL_AGENT) or "")
+        if report.symbol == ticker and report.session.isoformat() == day:
+            return report.model_dump_json()
+    except ValidationError:
+        pass
+    logger.warning(
+        "Invalid daily context ticker=%s date=%s session=%s", ticker, day, session
+    )
+    return UNAVAILABLE
+
+
+def _edit_daily_alerts(ticker: str, day: str, summary: str) -> None:
+    """Checkpoint each destination so a failed edit never repeats successful edits."""
+    context = (
+        "Research unavailable"
+        if summary == UNAVAILABLE
+        else DailyContext.model_validate_json(summary).discord_summary()
+    )
+    destinations = {
+        webhook_destination(url): url
+        for url in config.get_settings().get_discord_webhook_urls()
+    }
+    with closing(db._get_connection()) as conn:
+        rows = conn.execute(
+            """SELECT webhook_id, thread_id, message_id, embed_json
+               FROM daily_context_messages WHERE ticker=? AND alert_date=? AND done=0""",
+            (ticker, day),
+        ).fetchall()
+    retry = False
+    for row in rows:
+        receipt = DiscordReceipt(*row)
+        url = destinations.get((receipt.webhook_id, receipt.thread_id))
+        try:
+            edited = bool(url) and edit_alert(url, receipt, context)
+        except requests.RequestException, DiscordDeliveryError:
+            retry = True
+            continue
+        if not edited:
+            logger.warning(
+                "Could not edit daily alert ticker=%s message_id=%s",
+                ticker,
+                receipt.message_id,
+            )
+        with closing(db._get_connection()) as conn, conn:
+            conn.execute(
+                """UPDATE daily_context_messages SET done=1
+                   WHERE ticker=? AND alert_date=? AND webhook_id=? AND message_id=?""",
+                (ticker, day, receipt.webhook_id, receipt.message_id),
+            )
+    if retry:
+        raise DiscordDeliveryError("Daily context has pending Discord edits")
 
 
 def _deliver(title: str, summary: str) -> None:
@@ -88,56 +169,42 @@ def _save(job_id: int, **changes) -> None:
         )
 
 
-def work_once(now: int) -> None:
-    """Advance one due job. Only one worker owns the queue per database."""
-    with closing(db._get_connection()) as conn:
-        row = conn.execute(
-            """SELECT rowid, ticker, timeframe, alert_date, session_id,
-                      started, summary, failures FROM research_jobs
-               WHERE due <= ? AND (session_id IS NOT NULL OR
-                   (SELECT count(*) FROM research_jobs
-                    WHERE session_id IS NOT NULL AND due IS NOT NULL AND summary IS NULL) < 2)
-               ORDER BY due, rowid LIMIT 1""",
-            (now,),
-        ).fetchone()
-    if not row:
-        return
-    key, ticker, timeframe, day, session, started, summary, failures = row
-    title = f"{ticker} {timeframe} HVC | {day}"
-    try:
-        if summary:
-            _deliver(title, summary)
-            _save(key, due=None, summary=None)
-            logger.info("Research delivered job=%s session=%s", key, session)
-        elif started is not None:
-            if now - started >= TIMEOUT_SECONDS:
-                _save(key, due=None)
-                logger.warning("Research timed out job=%s session=%s", key, session)
-                return
-            result = _extract(session)
-            _save(
-                key,
-                summary=result,
-                due=now if result else now + POLL_SECONDS,
-                failures=0,
-            )
-        else:
-            if not session:
-                info = _api(
-                    "",
-                    {
-                        "agent": DIRECTOR,
-                        "location": {
-                            "directory": config.get_settings().opencode_directory
-                        },
-                        "title": title,
-                    },
-                )
-                session = info["id"]
-                if info["agent"] != DIRECTOR or not re.fullmatch(r"ses_\w+", session):
-                    raise ValueError("Unexpected OpenCode session")
-                _save(key, session_id=session)
-            prompt = (
+def _start_research(
+    key: int, session: str | None, title: str, now: int, daily: bool
+) -> None:
+    """Create a session if needed and submit the prompt at most once."""
+    agent = SKILL_AGENT if daily else DIRECTOR
+    if not session:
+        options = {
+            "agent": agent,
+            "location": {"directory": config.get_settings().opencode_directory},
+            "title": title,
+        }
+        if daily:
+            options["model"] = SKILL_MODEL
+        info = _api("", options)
+        session = info["id"]
+        if info["agent"] != agent or not re.fullmatch(r"ses_\w+", session):
+            raise ValueError("Unexpected OpenCode session")
+        if daily and info.get("model") != SKILL_MODEL:
+            raise ValueError("Unexpected OpenCode model")
+        _save(key, session_id=session)
+    if daily:
+        payload = {
+            "skills": [{"id": SKILL}],
+            "text": (
+                f"Use the attached {SKILL} skill to analyze this completed US trading "
+                f"session: {title}. Use the run start as the information cutoff and keep "
+                "post-close developments separate. Use public market data and read-only "
+                "research tools. Do not trade, send messages, or modify files. Return the "
+                "skill JSON as exactly one raw object without a code fence or surrounding "
+                "prose. If the skill is unavailable, report that instead of substituting "
+                "another workflow."
+            ),
+        }
+    else:
+        payload = {
+            "text": (
                 f"Research this high-volume stock alert: {title}. Use only public sources, "
                 "read-only. Do not trade, post messages, or modify files. Compare volume "
                 "and price to the baseline, explain likely catalysts with dated source "
@@ -145,22 +212,76 @@ def work_once(now: int) -> None:
                 "Wait for all specialists. Only your final answer must start with the "
                 f"literal prefix {MARKER} followed by the report. Include exact HTTPS "
                 "source URLs and identify any checks that could not be completed."
+            ),
+        }
+    # A lost acknowledgment must not submit the same paid research twice.
+    _save(key, started=now, due=now + POLL_SECONDS, failures=0)
+    try:
+        _api(f"/{session}/prompt", payload)
+    except API_ERRORS as exc:
+        _save(key, due=now + 30, failures=1)
+        logger.warning(
+            "Research submission uncertain job=%s error=%s", key, type(exc).__name__
+        )
+        return
+    logger.info("Research started job=%s session=%s", key, session)
+
+
+def work_once(now: int) -> None:
+    """Advance one due job. Only one worker owns the queue per database."""
+    with closing(db._get_connection()) as conn:
+        row = conn.execute(
+            """WITH jobs AS (
+                   SELECT rowid, *, timeframe='daily' AND EXISTS (
+                       SELECT 1 FROM daily_context_messages AS message
+                       WHERE message.ticker=job.ticker AND message.alert_date=job.alert_date
+                   ) AS daily_context FROM research_jobs AS job WHERE due IS NOT NULL
+               ), enabled AS (SELECT * FROM jobs WHERE daily_context OR ?)
+               SELECT rowid, ticker, timeframe, alert_date, session_id,
+                      started, summary, failures, daily_context FROM enabled
+               WHERE due <= ? AND (session_id IS NOT NULL OR summary IS NOT NULL OR
+                   (SELECT count(*) FROM enabled
+                    WHERE session_id IS NOT NULL AND summary IS NULL) < 2)
+               ORDER BY due, rowid LIMIT 1""",
+            (config.get_settings().research_enabled, now),
+        ).fetchone()
+    if not row:
+        return
+    key, ticker, timeframe, day, session, started, summary, failures, daily = row
+    title = f"{ticker} {timeframe} HVC | {day}"
+    try:
+        if summary:
+            if daily:
+                _edit_daily_alerts(ticker, day, summary)
+                _save(key, due=None)
+            else:
+                _deliver(title, summary)
+                _save(key, due=None, summary=None)
+            logger.info("Research delivered job=%s session=%s", key, session)
+        elif started is not None:
+            if now - started >= TIMEOUT_SECONDS:
+                if daily:
+                    _save(key, due=now, summary=UNAVAILABLE, failures=0)
+                else:
+                    _save(key, due=None)
+                logger.warning("Research timed out job=%s session=%s", key, session)
+                return
+            result = _daily_result(session, ticker, day) if daily else _extract(session)
+            _save(
+                key,
+                summary=result,
+                due=now if result else now + POLL_SECONDS,
+                failures=0,
             )
-            # A lost acknowledgment must not submit the same paid research twice.
-            failures = 0
-            _save(key, started=now, due=now + POLL_SECONDS, failures=failures)
-            _api(f"/{session}/prompt", {"text": prompt})
-            logger.info("Research started job=%s session=%s", key, session)
-    except (
-        requests.RequestException,
-        ValueError,
-        KeyError,
-        TypeError,
-        AttributeError,
-    ) as exc:
+        else:
+            _start_research(key, session, title, now, daily)
+    except (*API_ERRORS, DiscordDeliveryError) as exc:
         # Exception messages may contain webhook tokens. Never log URLs.
         retry = now + 30 * 2**failures if failures < 3 else None
-        _save(key, due=retry, failures=failures + 1)
+        if retry is None and daily and summary is None:
+            _save(key, due=now, summary=UNAVAILABLE, failures=0)
+        else:
+            _save(key, due=retry, failures=failures + 1)
         logger.warning(
             "Research error job=%s error=%s retry_at=%s", key, type(exc).__name__, retry
         )

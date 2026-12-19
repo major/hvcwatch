@@ -122,15 +122,29 @@ class Settings:
     opencode_directory: str = "/home/major/research-desk"
     opencode_password: str | None = field(default=None, repr=False)
     research_webhook_url: str | None = field(default=None, repr=False)
+    daily_hvc_context: bool = False
+
+    @property
+    def opencode_configured(self) -> bool:
+        """Require an HTTPS origin and a password for research requests."""
+        return bool(
+            re.fullmatch(r"https://[a-zA-Z0-9.-]+(:\d+)?/?", self.opencode_url)
+            and (self.opencode_password or "").strip()
+        )
+
+    @property
+    def daily_context_enabled(self) -> bool:
+        """Enable edits on new daily alerts when OpenCode is configured."""
+        return self.daily_hvc_context and self.opencode_configured
 
     @property
     def research_enabled(self) -> bool:
         """Only send research to a dedicated Discord webhook."""
-        if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(:\d+)?/?", self.opencode_url):
+        if not self.opencode_configured:
             return False
         url = self.research_webhook_url or ""
         webhook = re.fullmatch(r"https://discord\.com/api/webhooks/(\d+)/[\w.-]+", url)
-        if not (self.opencode_password or "").strip() or not webhook:
+        if not webhook:
             return False
         # Discord API versions and query parameters do not change webhook identity.
         path = f"/webhooks/{webhook[1]}/"

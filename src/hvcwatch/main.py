@@ -21,9 +21,9 @@ def main() -> None:
 
     version_info = get_version_info()
     logger.info("Starting HVC Watch email monitor version=%s", version_info)
-    if settings.research_enabled:
+    if settings.research_enabled or settings.daily_context_enabled:
         Thread(target=run_worker, name="research", daemon=True).start()
-    elif settings.research_webhook_url:
+    elif settings.research_webhook_url or settings.daily_hvc_context:
         logger.warning(
             "Research disabled: check OpenCode URL, password and dedicated Discord webhook"
         )

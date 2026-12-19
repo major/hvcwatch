@@ -10,11 +10,12 @@ import logging
 import re
 import sqlite3
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from hvcwatch import config
-from hvcwatch.types import Timeframe
+from hvcwatch.types import DiscordReceipt, Timeframe
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,16 @@ CREATE TABLE IF NOT EXISTS research_jobs (
     due INTEGER DEFAULT 0,
     failures INTEGER DEFAULT 0,
     PRIMARY KEY (ticker, timeframe, alert_date)
+);
+CREATE TABLE IF NOT EXISTS daily_context_messages (
+    ticker TEXT NOT NULL,
+    alert_date TEXT NOT NULL,
+    webhook_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    embed_json TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (ticker, alert_date, webhook_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS mailbox_cursor (
     folder TEXT PRIMARY KEY,
@@ -146,7 +157,18 @@ def should_alert(ticker: str, timeframe: Timeframe, alert_date: date) -> bool:
     return should_send
 
 
-def record_alert(ticker: str, timeframe: Timeframe, alert_date: date) -> None:
+def supports_research(ticker: str) -> bool:
+    """Check whether an alert symbol can be sent to OpenCode."""
+    return re.fullmatch(r"[A-Z][A-Z0-9]{0,9}", ticker.upper()) is not None
+
+
+def record_alert(
+    ticker: str,
+    timeframe: Timeframe,
+    alert_date: date,
+    *,
+    context_receipts: list[DiscordReceipt] | None = None,
+) -> None:
     """
     Record that an alert was sent, so the same day is not alerted again.
 
@@ -158,13 +180,32 @@ def record_alert(ticker: str, timeframe: Timeframe, alert_date: date) -> None:
         timeframe: Alert timeframe ("daily", "weekly", or "monthly")
         alert_date: Date the alert was sent
     """
+    key = (ticker.upper(), timeframe, alert_date.isoformat())
     with closing(_get_connection()) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO hvc_alerts (ticker, timeframe, alert_date) VALUES (?, ?, ?)",
-            (ticker.upper(), timeframe, alert_date.isoformat()),
+            key,
         )
-        if config.get_settings().research_enabled and re.fullmatch(
-            r"[A-Z][A-Z0-9]{0,9}", ticker.upper()
+        if context_receipts:
+            # Wait until extended-hours trading and the vendor's UTC day have ended.
+            due = datetime.combine(
+                alert_date, time(20, 15), tzinfo=ZoneInfo("America/New_York")
+            )
+            conn.execute(
+                """INSERT OR IGNORE INTO research_jobs (ticker, timeframe, alert_date, due)
+                   VALUES (?, ?, ?, ?)""",
+                (*key, int(due.timestamp())),
+            )
+            conn.executemany(
+                """INSERT OR IGNORE INTO daily_context_messages
+                   (ticker, alert_date, webhook_id, thread_id, message_id, embed_json)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                [(key[0], key[2], *receipt) for receipt in context_receipts],
+            )
+        elif (
+            context_receipts is None
+            and config.get_settings().research_enabled
+            and supports_research(ticker)
         ):
             # Queue in the same transaction, never during a network request.
             try:
