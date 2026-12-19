@@ -28,7 +28,7 @@ class VolumeContext(SkillResult):
     open: Price
     day_high: Price
     day_low: Price
-    volume: Annotated[int, Field(ge=0)]
+    volume: Annotated[int, Field(ge=0, le=2**63 - 1)]
     prior_20_session_avg_volume: Price
     relative_volume: Annotated[FiniteFloat, Field(ge=0)]
     hvc_qualified: bool

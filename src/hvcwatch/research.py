@@ -18,8 +18,51 @@ from hvcwatch.types import DiscordReceipt
 logger = logging.getLogger(__name__)
 DIRECTOR = "research-director"
 SKILL = "volume-catalyst-attribution"
-SKILL_AGENT = "build"
+SKILL_AGENT = "hvc-catalyst-reader"
 SKILL_MODEL = {"id": "gpt-6.2-sol", "providerID": "openai", "variant": "medium"}
+SKILL_PERMISSIONS = [
+    {"action": "*", "resource": "*", "effect": "deny"},
+    # Code Mode does calculations in its sandbox. Shell, fetch, writes, and
+    # delegation remain denied, including calls attempted inside Code Mode.
+    *[
+        {"action": action, "resource": "*", "effect": "allow"}
+        for action in (
+            "execute",
+            "alpaca_get_calendar",
+            "alpaca_get_news",
+            "alpaca_get_stock_bars",
+            "alpaca_get_stock_trades",
+            "robinhood_get_earnings_results",
+            "robinhood_get_equity_historicals",
+            "exa_web_search_exa",
+            "exa_web_search_advanced_exa",
+        )
+    ],
+    *[
+        {"action": "skill", "resource": skill, "effect": "allow"}
+        for skill in (
+            SKILL,
+            "alpaca-daily",
+            "alpaca-tape",
+            "earnings-research",
+            "exa-discovery",
+            "hvc",
+            "hvc-scope",
+            "index-events",
+            "market-calendar",
+            "market-data-crosscheck",
+            "robinhood-equities",
+            "stock-news",
+            "us-market-structure",
+        )
+    ],
+    {
+        "action": "read",
+        "resource": ".opencode/skills/volume-catalyst-attribution/code-mode.md",
+        "effect": "allow",
+    },
+    {"action": "read", "resource": ".opencode/research-data.md", "effect": "allow"},
+]
 UNAVAILABLE = "null"
 MARKER = "HVC_FINAL:"
 POLL_SECONDS = 20
@@ -182,13 +225,16 @@ def _start_research(
         }
         if daily:
             options["model"] = SKILL_MODEL
+            options["permissions"] = SKILL_PERMISSIONS
         info = _api("", options)
         session = info["id"]
         if info["agent"] != agent or not re.fullmatch(r"ses_\w+", session):
             raise ValueError("Unexpected OpenCode session")
-        if daily and info.get("model") != SKILL_MODEL:
-            raise ValueError("Unexpected OpenCode model")
+        if daily:
+            _check_daily_session(info)
         _save(key, session_id=session)
+    elif daily:
+        _check_daily_session(_api(f"/{session}"))
     if daily:
         payload = {
             "skills": [{"id": SKILL}],
@@ -199,7 +245,8 @@ def _start_research(
                 "research tools. Do not trade, send messages, or modify files. Return the "
                 "skill JSON as exactly one raw object without a code fence or surrounding "
                 "prose. If the skill is unavailable, report that instead of substituting "
-                "another workflow."
+                "another workflow. Use Code Mode for calculations, and report any "
+                "unavailable data sources or tools as gaps."
             ),
         }
     else:
@@ -227,6 +274,16 @@ def _start_research(
     logger.info("Research started job=%s session=%s", key, session)
 
 
+def _check_daily_session(info: dict) -> None:
+    """Fail closed if the server does not acknowledge the research session's policy."""
+    if (
+        info.get("agent") != SKILL_AGENT
+        or info.get("model") != SKILL_MODEL
+        or info.get("permissions") != SKILL_PERMISSIONS
+    ):
+        raise ValueError("Unexpected OpenCode research agent, model, or permissions")
+
+
 def work_once(now: int) -> None:
     """Advance one due job. Only one worker owns the queue per database."""
     with closing(db._get_connection()) as conn:
@@ -236,14 +293,21 @@ def work_once(now: int) -> None:
                        SELECT 1 FROM daily_context_messages AS message
                        WHERE message.ticker=job.ticker AND message.alert_date=job.alert_date
                    ) AS daily_context FROM research_jobs AS job WHERE due IS NOT NULL
-               ), enabled AS (SELECT * FROM jobs WHERE daily_context OR ?)
+               ), enabled AS (
+                   SELECT * FROM jobs WHERE (NOT daily_context AND ?) OR
+                       (daily_context AND (? OR started IS NOT NULL OR summary IS NOT NULL))
+               )
                SELECT rowid, ticker, timeframe, alert_date, session_id,
                       started, summary, failures, daily_context FROM enabled
                WHERE due <= ? AND (session_id IS NOT NULL OR summary IS NOT NULL OR
                    (SELECT count(*) FROM enabled
                     WHERE session_id IS NOT NULL AND summary IS NULL) < 2)
                ORDER BY due, rowid LIMIT 1""",
-            (config.get_settings().research_enabled, now),
+            (
+                config.get_settings().research_enabled,
+                config.get_settings().daily_context_enabled,
+                now,
+            ),
         ).fetchone()
     if not row:
         return

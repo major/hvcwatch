@@ -7,7 +7,10 @@ A bot that watches my inbox to find alerts from ThinkOrSwim.
 Set `DAILY_HVC_CONTEXT=true`, `OPENCODE_URL` (HTTPS origin), and
 `OPENCODE_PASSWORD` to add research to the original daily Discord alert.
 `OPENCODE_DIRECTORY` defaults to `/home/major/research-desk` on the server,
-where OpenCode must have the `volume-catalyst-attribution` skill available.
+where OpenCode must have the `volume-catalyst-attribution` skill and the
+`hvc-catalyst-reader` primary agent available. Configure that agent with the
+default-deny policy in `src/hvcwatch/research.py`. HVC Watch applies the same
+policy to the session and checks that OpenCode accepted it before prompting.
 
 Daily alerts sent to Discord incoming webhooks show **Research pending**
 in place of the three market stats. Research starts at or after 7:15 p.m.
@@ -17,6 +20,7 @@ three ranked catalysts and their confidence scores. Volume and price metrics,
 source notes, and follow-through stay in SQLite. The worker stores message
 IDs and webhook IDs, and uses the configured webhook URL for the edit.
 Persist SQLite across restarts and run one monitor per database.
+Turning off daily context pauses jobs that have not started OpenCode research.
 
 The daily mode does not require `RESEARCH_WEBHOOK_URL`. If you also configure
 the separate research channel below, newly enriched daily alerts use in-place

@@ -1,13 +1,16 @@
 """Exercise the daily alert and its in-place Discord update."""
 
 import json
+from contextlib import closing
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 
+from hvcwatch import config, db
 from hvcwatch.email_monitor import process_email_message
-from hvcwatch.research import work_once
+from hvcwatch.research import SKILL_AGENT, SKILL_PERMISSIONS, work_once
 
 SERVER = "https://opencode.example.org"
 API = f"{SERVER}/api/session"
@@ -65,13 +68,27 @@ def daily_alert(override_settings, http_mock, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("wrong_symbol", [False, True])
-def test_daily_context_edits_original_messages(daily_alert, http_mock, wrong_symbol):
+@pytest.mark.parametrize("invalid", [None, "symbol", "volume"])
+def test_daily_context_edits_original_messages(daily_alert, http_mock, invalid):
     """Save one result for both messages and resume an edit without resubmitting."""
-    report = REPORT | {"symbol": "GRMN"} if wrong_symbol else REPORT
+    report = REPORT
+    if invalid == "symbol":
+        report = REPORT | {"symbol": "GRMN"}
+    if invalid == "volume":
+        report = REPORT | {
+            "volume_context": REPORT["volume_context"] | {"volume": 10**309}
+        }
     model = {"id": "gpt-6.2-sol", "providerID": "openai", "variant": "medium"}
     http_mock.post(
-        API, json={"data": {"id": "ses_daily", "agent": "build", "model": model}}
+        API,
+        json={
+            "data": {
+                "id": "ses_daily",
+                "agent": SKILL_AGENT,
+                "model": model,
+                "permissions": SKILL_PERMISSIONS,
+            }
+        },
     )
     http_mock.post(API + "/ses_daily/prompt", json={"data": {}})
     http_mock.get(
@@ -81,7 +98,7 @@ def test_daily_context_edits_original_messages(daily_alert, http_mock, wrong_sym
                 {"type": "idle", "outcome": "succeeded"},
                 {
                     "type": "assistant",
-                    "agent": "build",
+                    "agent": SKILL_AGENT,
                     "finish": "stop",
                     "content": [{"type": "text", "text": json.dumps(report)}],
                 },
@@ -113,6 +130,8 @@ def test_daily_context_edits_original_messages(daily_alert, http_mock, wrong_sym
         "PATCH",
     ]
     assert json.loads(requests[2].body)["model"] == model
+    assert json.loads(requests[2].body)["agent"] == SKILL_AGENT
+    assert json.loads(requests[2].body)["permissions"] == SKILL_PERMISSIONS
     assert json.loads(requests[3].body)["skills"] == [
         {"id": "volume-catalyst-attribution"}
     ]
@@ -132,9 +151,47 @@ def test_daily_context_edits_original_messages(daily_alert, http_mock, wrong_sym
     description = final["description"]
     assert not final.get("fields")
     assert "HVC context" not in description and "RVOL" not in description
-    if wrong_symbol:
+    if invalid:
         assert "Research unavailable" in description
         assert "Nasdaq" not in description
     else:
         assert "+2.08%" not in description
         assert description == "1. **95%** · Nasdaq-100 addition"
+
+
+def test_daily_context_does_not_prompt_an_unrestricted_session(daily_alert, http_mock):
+    """Reject a server that ignores the requested restriction."""
+    model = {"id": "gpt-6.2-sol", "providerID": "openai", "variant": "medium"}
+    http_mock.post(
+        API,
+        json={"data": {"id": "ses_daily", "agent": SKILL_AGENT, "model": model}},
+    )
+
+    process_email_message(daily_alert)
+    work_once(AFTER_CLOSE)
+
+    assert [call.request.url for call in http_mock.calls] == [
+        FIRST + "?wait=true",
+        SECOND + "?wait=true&thread_id=501",
+        API,
+    ]
+
+
+def test_disabling_daily_context_pauses_unstarted_jobs(
+    daily_alert, http_mock, monkeypatch
+):
+    """A legacy research channel must not cause a paused daily job to start."""
+    process_email_message(daily_alert)
+    with closing(db._get_connection()) as conn, conn:
+        conn.execute("UPDATE research_jobs SET session_id='ses_saved'")
+    settings = replace(
+        config.get_settings(),
+        daily_hvc_context=False,
+        research_webhook_url="https://discord.com/api/webhooks/103/research",
+    )
+    assert settings.research_enabled
+    monkeypatch.setattr(config, "get_settings", lambda: settings)
+
+    work_once(AFTER_CLOSE)
+
+    assert len(http_mock.calls) == 2
