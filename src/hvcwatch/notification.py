@@ -1,13 +1,16 @@
+import json
 import logging
 import random
+import re
 import time
 from typing import Protocol
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import requests
 from discord_webhook import DiscordEmbed, DiscordWebhook
 
 from hvcwatch import config
-from hvcwatch.types import Timeframe
+from hvcwatch.types import DiscordReceipt, Timeframe
 from hvcwatch.utils import (
     MarketStats,
     get_company_name,
@@ -35,6 +38,44 @@ TIMEFRAME_COLORS = {
 
 class DiscordDeliveryError(Exception):
     """❌ Discord did not accept a webhook message, even after retries."""
+
+
+def webhook_destination(url: str) -> tuple[str, str] | None:
+    """Identify an incoming Discord webhook and its optional thread without its token."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    match = re.fullmatch(r"/api/(?:v\d+/)?webhooks/([0-9]+)/[\w.-]+", parts.path)
+    if parts.scheme != "https" or parts.netloc != "discord.com" or not match:
+        return None
+    thread = parse_qs(parts.query).get("thread_id", [""])[0]
+    return (match[1], thread) if not thread or re.fullmatch(r"[0-9]+", thread) else None
+
+
+def edit_alert(url: str, receipt: DiscordReceipt, context: str) -> bool:
+    """Edit the saved embed; return false if Discord permanently rejected the target."""
+    parts = urlsplit(url)
+    message_url = urlunsplit((
+        parts.scheme,
+        parts.netloc,
+        f"{parts.path}/messages/{receipt.message_id}",
+        f"thread_id={receipt.thread_id}" if receipt.thread_id else "",
+        "",
+    ))
+    embed = json.loads(receipt.embed_json)
+    # Receipts from the previous layout may still contain the pending field.
+    embed.pop("fields", None)
+    embed["description"] = context
+    response = requests.patch(
+        message_url,
+        json={"embeds": [embed], "allowed_mentions": {"parse": []}},
+        timeout=DISCORD_TIMEOUT_SECONDS,
+        allow_redirects=False,
+    )
+    if response.status_code == 429 or response.status_code >= 500:
+        raise DiscordDeliveryError("Discord edit needs a retry")
+    return 200 <= response.status_code < 300
 
 
 def format_price(price: float) -> str:
@@ -99,6 +140,31 @@ def _market_stat_fields(stats: MarketStats | None) -> list[tuple[str, str]]:
         ("$Vol 20MA", stats.avg_dollar_volume, format_dollar_volume),
     )
     return [(name, fmt(value)) for name, value, fmt in candidates if value is not None]
+
+
+def _alert_embed(ticker: str, timeframe: Timeframe, with_context: bool) -> DiscordEmbed:
+    """Build the compact daily alert or the existing alert with market stats."""
+    company_name = get_company_name(ticker)
+    color = TIMEFRAME_COLORS[timeframe]
+    if with_context:
+        title = f"{ticker}: {company_name}" if company_name else ticker
+        return DiscordEmbed(title=title, description="Research pending", color=color)
+
+    ticker_type = get_ticker_type(ticker)
+    timeframe_label = timeframe.capitalize() + (" 🔥" if timeframe == "monthly" else "")
+    description_parts = (
+        f"**{ticker}**" if company_name else None,
+        ticker_type,
+        timeframe_label,
+    )
+    embed = DiscordEmbed(
+        title=company_name or ticker,
+        description=" · ".join(part for part in description_parts if part),
+        color=color,
+    )
+    for name, value in _market_stat_fields(get_market_stats(ticker)):
+        embed.add_embed_field(name=name, value=value, inline=True)
+    return embed
 
 
 def _with_jitter(delay: float) -> float:
@@ -189,7 +255,9 @@ class DiscordNotifier:
         """
         self.webhook_url = webhook_url
 
-    def send(self, ticker: str, timeframe: Timeframe) -> None:
+    def send(
+        self, ticker: str, timeframe: Timeframe, *, context: bool = False
+    ) -> DiscordReceipt | None:
         """
         📤 Send notification to Discord via webhook.
 
@@ -208,37 +276,40 @@ class DiscordNotifier:
             timeout=DISCORD_TIMEOUT_SECONDS,
         )
 
-        # Look up company name, ticker type, and market stats (all optional, never block the alert)
-        company_name = get_company_name(ticker)
-        ticker_type = get_ticker_type(ticker)
-        market_stats = get_market_stats(ticker)
-
-        # Add 🔥 emoji for monthly alerts
-        emoji = " 🔥" if timeframe == "monthly" else ""
-        # 🧩 The title already shows the ticker when there is no name, so bold it only with a name
-        description_parts = []
-        if company_name:
-            description_parts.append(f"**{ticker}**")
-        if ticker_type:
-            description_parts.append(ticker_type)
-        description_parts.append(f"{timeframe.capitalize()}{emoji}")
-        description = " · ".join(description_parts)
-
-        embed = DiscordEmbed(
-            title=company_name or ticker,
-            description=description,
-            color=TIMEFRAME_COLORS[timeframe],
-        )
-        for name, value in _market_stat_fields(market_stats):
-            embed.add_embed_field(name=name, value=value, inline=True)
+        destination = webhook_destination(self.webhook_url) if context else None
+        embed = _alert_embed(ticker, timeframe, destination is not None)
+        if destination:
+            webhook.allowed_mentions = {"parse": []}
         logo_url = f"https://static.stocktitan.net/company-logo/{ticker.lower()}.webp"
         embed.set_thumbnail(url=logo_url)
         # 🖼️ The transparent image is blank, but it forces every embed to full width
         embed.set_image(url=config.get_settings().transparent_png)
         webhook.add_embed(embed)
+        if destination:
+            response = self._deliver(webhook, destination)
+            return self._receipt(response, destination, webhook.embeds[0])
         self._deliver(webhook)
+        return None
 
-    def _deliver(self, webhook: DiscordWebhook) -> None:
+    def _receipt(
+        self, response: requests.Response, destination: tuple[str, str], embed: dict
+    ) -> DiscordReceipt | None:
+        """Record a confirmed edit target without treating a missing ID as a failed send."""
+        try:
+            message_id = response.json()["id"]
+            if isinstance(message_id, str) and re.fullmatch(r"[0-9]+", message_id):
+                return DiscordReceipt(*destination, message_id, json.dumps(embed))
+        except ValueError, KeyError, TypeError:
+            pass
+        logger.warning(
+            "Discord accepted alert without an editable message ID webhook_id=%s",
+            destination[0],
+        )
+        return None
+
+    def _deliver(
+        self, webhook: DiscordWebhook, destination: tuple[str, str] | None = None
+    ) -> requests.Response:
         """
         🔁 POST the webhook, retrying 429, 5xx, and network errors with backoff.
 
@@ -255,15 +326,19 @@ class DiscordNotifier:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             retry_after = 0.0
             try:
-                response = webhook.api_post_request()
+                response = (
+                    self._confirmed_post(webhook, destination[1])
+                    if destination
+                    else webhook.api_post_request()
+                )
             except (requests.ConnectionError, requests.Timeout) as error:
-                reason = f"network error: {error}"
+                reason = f"network error: {str(error).replace(webhook.url.split('?')[0], '[webhook]')}"
             else:
                 if response.status_code in (200, 204):
                     logger.info("Discord response status_code=%s", response.status_code)
-                    return
+                    return response
                 status = response.status_code
-                reason = f"HTTP {status}: {response.text[:200]}"
+                reason = f"HTTP {status}: {response.text.replace(webhook.url, '[webhook]')[:200]}"
                 if (
                     status != 429 and status < 500
                 ):  # 🚫 Other 4xx: retrying will not help
@@ -284,9 +359,32 @@ class DiscordNotifier:
                 reason,
             )
             time.sleep(min(_with_jitter(delay), MAX_WAIT_SECONDS))
+        raise DiscordDeliveryError("Discord delivery did not run")
+
+    def _confirmed_post(
+        self, webhook: DiscordWebhook, thread_id: str
+    ) -> requests.Response:
+        """Ask Discord for the message ID and use the same thread on later edits."""
+        parts = urlsplit(webhook.url)
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        params = {"wait": "true"}
+        if thread_id:
+            params["thread_id"] = thread_id
+        return requests.post(
+            url,
+            params=params,
+            json=webhook.json,
+            timeout=DISCORD_TIMEOUT_SECONDS,
+            allow_redirects=False,
+        )
 
 
-def notify_all_platforms(ticker: str, timeframe: Timeframe = "daily") -> int:
+def notify_all_platforms(
+    ticker: str,
+    timeframe: Timeframe = "daily",
+    *,
+    context_receipts: list[DiscordReceipt] | None = None,
+) -> int:
     """
     🎼 Orchestrate notifications to Discord webhooks.
 
@@ -314,22 +412,25 @@ def notify_all_platforms(ticker: str, timeframe: Timeframe = "daily") -> int:
     for webhook_url in discord_webhook_urls:
         try:
             discord_notifier = DiscordNotifier(webhook_url=webhook_url)
-            discord_notifier.send(ticker, timeframe)
+            if context_receipts is None:
+                discord_notifier.send(ticker, timeframe)
+            else:
+                receipt = discord_notifier.send(ticker, timeframe, context=True)
+                if receipt is not None:
+                    context_receipts.append(receipt)
             logger.info(
-                "Notification sent successfully ticker=%s timeframe=%s platform=%s webhook_url=%s",
+                "Notification sent successfully ticker=%s timeframe=%s platform=%s",
                 ticker,
                 timeframe,
                 "Discord",
-                webhook_url[:50] + "...",  # Truncate for logging
             )
             notifications_sent += 1
-        except Exception as e:
+        except (DiscordDeliveryError, requests.RequestException, ValueError) as exc:
             logger.error(
-                "Failed to send notification ticker=%s platform=%s webhook_url=%s error=%s",
+                "Failed to send notification ticker=%s platform=%s error=%s",
                 ticker,
                 "Discord",
-                webhook_url[:50] + "...",  # Truncate for logging
-                str(e),
+                str(exc).replace(webhook_url, "[webhook]"),
             )
 
     # Warn when every configured webhook failed

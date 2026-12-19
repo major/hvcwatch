@@ -6,9 +6,21 @@ from imap_tools.message import MailMessage
 from imap_tools.query import A
 
 from hvcwatch import config
-from hvcwatch.db import get_cursor, record_alert, save_cursor, should_alert
+from hvcwatch.db import (
+    get_cursor,
+    record_alert,
+    save_cursor,
+    should_alert,
+    supports_research,
+)
 from hvcwatch.notification import Timeframe, notify_all_platforms
-from hvcwatch.utils import extract_tickers, extract_timeframe, is_market_hours_or_near
+from hvcwatch.types import DiscordReceipt
+from hvcwatch.utils import (
+    _normalize_to_nyc_timezone,
+    extract_tickers,
+    extract_timeframe,
+    is_market_hours_or_near,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -191,12 +203,27 @@ def process_email_message(msg: MailMessage) -> None:
         logger.info("Timeframe disabled in config timeframe=%s", timeframe)
         return
 
+    daily_context = timeframe == "daily" and config.get_settings().daily_context_enabled
+    if daily_context:
+        alert_date = _normalize_to_nyc_timezone(msg.date).date()
     for ticker in tickers:
         if should_alert(ticker, timeframe, alert_date):
-            delivered = notify_all_platforms(ticker, timeframe)
+            receipts: list[DiscordReceipt] | None = None
+            if daily_context and supports_research(ticker):
+                receipts = []
+                delivered = notify_all_platforms(
+                    ticker, timeframe, context_receipts=receipts
+                )
+            else:
+                delivered = notify_all_platforms(ticker, timeframe)
             # 📝 Record only real deliveries, so a failed alert can be retried later
             if delivered >= 1:
-                record_alert(ticker, timeframe, alert_date)
+                if receipts is None:
+                    record_alert(ticker, timeframe, alert_date)
+                else:
+                    record_alert(
+                        ticker, timeframe, alert_date, context_receipts=receipts
+                    )
                 logger.info("Alert sent ticker=%s timeframe=%s", ticker, timeframe)
             else:
                 logger.warning(
