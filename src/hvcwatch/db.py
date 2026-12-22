@@ -10,9 +10,8 @@ import logging
 import re
 import sqlite3
 from contextlib import closing
-from datetime import date, datetime, time
+from datetime import date, datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from hvcwatch import config
 from hvcwatch.types import DiscordReceipt, Timeframe
@@ -82,9 +81,23 @@ def _get_connection() -> sqlite3.Connection:
 
     # Ensure schema exists
     conn.executescript(_SCHEMA)
-    conn.commit()
+    _ensure_alert_cutoff(conn)
 
     return conn
+
+
+def _ensure_alert_cutoff(conn: sqlite3.Connection) -> None:
+    """Add the nullable cutoff without reinterpreting existing daily jobs."""
+    column = (
+        "SELECT 1 FROM pragma_table_info('daily_context_jobs') WHERE name='alert_at'"
+    )
+    if conn.execute(column).fetchone():
+        return
+    # The mailbox and worker threads can both open the database at startup.
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute(column).fetchone():
+            conn.execute("ALTER TABLE daily_context_jobs ADD COLUMN alert_at TEXT")
 
 
 def get_cursor(folder: str) -> tuple[int, int] | None:
@@ -171,6 +184,7 @@ def record_alert(
     alert_date: date,
     *,
     context_receipts: list[DiscordReceipt] | None = None,
+    alert_at: datetime | None = None,
 ) -> None:
     """
     Record that an alert was sent, so the same day is not alerted again.
@@ -182,6 +196,8 @@ def record_alert(
         ticker: Stock ticker symbol (e.g., "AAPL")
         timeframe: Alert timeframe ("daily", "weekly", or "monthly")
         alert_date: Date the alert was sent
+        context_receipts: Confirmed Discord messages to update, if any.
+        alert_at: Time on the email, used as the research cutoff for daily context.
     """
     key = (ticker.upper(), timeframe, alert_date.isoformat())
     with closing(_get_connection()) as conn:
@@ -190,14 +206,12 @@ def record_alert(
             key,
         )
         if context_receipts:
-            # Wait until extended-hours trading and the vendor's UTC day have ended.
-            due = datetime.combine(
-                alert_date, time(20, 15), tzinfo=ZoneInfo("America/New_York")
-            )
+            if alert_at is None or alert_at.utcoffset() is None:
+                raise ValueError("Daily context requires a timezone-aware alert time")
             conn.execute(
-                """INSERT OR IGNORE INTO daily_context_jobs (ticker, timeframe, alert_date, due)
-                   VALUES (?, ?, ?, ?)""",
-                (*key, int(due.timestamp())),
+                """INSERT OR IGNORE INTO daily_context_jobs
+                   (ticker, timeframe, alert_date, due, alert_at) VALUES (?, ?, ?, ?, ?)""",
+                (*key, int(alert_at.timestamp()), alert_at.isoformat()),
             )
             conn.executemany(
                 """INSERT OR IGNORE INTO daily_context_messages

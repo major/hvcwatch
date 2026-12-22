@@ -204,8 +204,9 @@ def process_email_message(msg: MailMessage) -> None:
         return
 
     daily_context = timeframe == "daily" and config.get_settings().daily_context_enabled
-    if daily_context:
-        alert_date = _normalize_to_nyc_timezone(msg.date).date()
+    alert_at = _normalize_to_nyc_timezone(msg.date) if daily_context else None
+    if alert_at is not None:
+        alert_date = alert_at.date()
     for ticker in tickers:
         if should_alert(ticker, timeframe, alert_date):
             receipts: list[DiscordReceipt] | None = None
@@ -222,7 +223,11 @@ def process_email_message(msg: MailMessage) -> None:
                     record_alert(ticker, timeframe, alert_date)
                 else:
                     record_alert(
-                        ticker, timeframe, alert_date, context_receipts=receipts
+                        ticker,
+                        timeframe,
+                        alert_date,
+                        context_receipts=receipts,
+                        alert_at=alert_at,
                     )
                 logger.info("Alert sent ticker=%s timeframe=%s", ticker, timeframe)
             else:
