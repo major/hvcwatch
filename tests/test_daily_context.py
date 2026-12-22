@@ -18,6 +18,7 @@ FIRST = "https://discord.com/api/webhooks/101/first"
 SECOND = "https://discord.com/api/webhooks/102/second"
 DAY = "2026-12-18"
 AFTER_CLOSE = int(datetime.fromisoformat(f"{DAY}T20:15:00-05:00").timestamp())
+ALERT_TIME = datetime.fromisoformat(f"{DAY}T15:00:00-05:00")
 REPORT = {
     "symbol": "GM",
     "session": DAY,
@@ -64,12 +65,22 @@ def daily_alert(override_settings, http_mock, monkeypatch):
     http_mock.post(SECOND + "?wait=true&thread_id=501", json={"id": "302"})
     return SimpleNamespace(
         subject="Symbol: GM was added to HVC",
-        date=datetime.fromisoformat(f"{DAY}T15:00:00-05:00"),
+        date=ALERT_TIME,
     )
 
 
-@pytest.mark.parametrize("invalid", [None, "symbol", "volume"])
-def test_daily_context_edits_original_messages(daily_alert, http_mock, invalid):
+@pytest.mark.parametrize(
+    ("mode", "invalid"),
+    [
+        ("legacy", None),
+        ("legacy", "volume"),
+        ("alert", None),
+        ("alert", "symbol"),
+        ("alert", "future_evidence"),
+        ("alert", "empty"),
+    ],
+)
+def test_daily_context_edits_original_messages(daily_alert, http_mock, mode, invalid):
     """Save one result for both messages and resume an edit without resubmitting."""
     report = REPORT
     if invalid == "symbol":
@@ -77,6 +88,18 @@ def test_daily_context_edits_original_messages(daily_alert, http_mock, invalid):
     if invalid == "volume":
         report = REPORT | {
             "volume_context": REPORT["volume_context"] | {"volume": 10**309}
+        }
+    if mode == "alert":
+        available = ALERT_TIME.isoformat()
+        if invalid == "future_evidence":
+            available = f"{DAY}T15:01:00-05:00"
+        catalyst = REPORT["catalysts_ranked"][0] | {
+            "evidence": [{"source": "Nasdaq, Dec 11", "available_at": available}]
+        }
+        report = {
+            "symbol": report["symbol"],
+            "session": DAY,
+            "catalysts_ranked": [] if invalid == "empty" else [catalyst],
         }
     model = {"id": "gpt-6.2-sol", "providerID": "openai", "variant": "medium"}
     http_mock.post(
@@ -110,12 +133,20 @@ def test_daily_context_edits_original_messages(daily_alert, http_mock, invalid):
     http_mock.patch(SECOND + "/messages/302?thread_id=501", status=200)
 
     process_email_message(daily_alert)
-    work_once(AFTER_CLOSE - 1)
+    process_email_message(daily_alert)
+    if mode == "legacy":
+        with closing(db._get_connection()) as conn, conn:
+            conn.execute("ALTER TABLE daily_context_jobs DROP COLUMN alert_at")
+            conn.execute("UPDATE daily_context_jobs SET due=?", (AFTER_CLOSE,))
+    due = AFTER_CLOSE if mode == "legacy" else int(ALERT_TIME.timestamp())
+    work_once(due - 1)
     assert [call.request.url for call in http_mock.calls] == [
         FIRST + "?wait=true",
         SECOND + "?wait=true&thread_id=501",
     ]
-    for now in range(AFTER_CLOSE, AFTER_CLOSE + 181, 30):
+    # Even if processing is delayed, the prompt must retain the email's cutoff.
+    start = due + 60 if invalid == "future_evidence" else due
+    for now in range(start, start + 181, 30):
         work_once(now)
 
     requests = [call.request for call in http_mock.calls]
@@ -132,9 +163,12 @@ def test_daily_context_edits_original_messages(daily_alert, http_mock, invalid):
     assert json.loads(requests[2].body)["model"] == model
     assert json.loads(requests[2].body)["agent"] == SKILL_AGENT
     assert json.loads(requests[2].body)["permissions"] == SKILL_PERMISSIONS
-    assert json.loads(requests[3].body)["skills"] == [
-        {"id": "volume-catalyst-attribution"}
-    ]
+    prompt = json.loads(requests[3].body)
+    if mode == "legacy":
+        assert prompt["skills"] == [{"id": "volume-catalyst-attribution"}]
+    else:
+        assert ALERT_TIME.isoformat() in prompt["text"]
+        assert not prompt.get("skills")
     assert [request.url for request in requests[-3:]] == [
         FIRST + "/messages/301",
         SECOND + "/messages/302?thread_id=501",
@@ -151,7 +185,9 @@ def test_daily_context_edits_original_messages(daily_alert, http_mock, invalid):
     description = final["description"]
     assert not final.get("fields")
     assert "HVC context" not in description and "RVOL" not in description
-    if invalid:
+    if invalid == "empty":
+        assert description == "No supported catalyst found yet"
+    elif invalid:
         assert "Research unavailable" in description
         assert "Nasdaq" not in description
     else:
